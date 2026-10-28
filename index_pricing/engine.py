@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import logging
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
 import pandas as pd
 
 from .analytics import CostOfCarryPricer, ExpiryCalendar, TimeToMaturity
+from .calendars import TradeCalendar
 from .interfaces import DividendYieldProvider, MarketDataProvider, RateProvider
 from .models import ContractSpec, IndexSpec, PricingInputs, PricingResult
 from .providers import (
@@ -20,6 +23,13 @@ from .providers import (
     TushareRateData,
 )
 
+
+logger = logging.getLogger(__name__)
+
+# Window of CFFEX trade calendar fetched lazily around the as-of date so that
+# every live contract (spot month .. two quarter months out) can be resolved.
+_CALENDAR_LOOKBACK_DAYS = 400
+_CALENDAR_LOOKAHEAD_DAYS = 400
 
 INDEX_REGISTRY: Dict[str, IndexSpec] = {
     "IH": IndexSpec(product="IH", spot_code="000016.SH", weight_code="000016.SH", multiplier=300.0),
@@ -90,9 +100,17 @@ class PricingEngine:
         cfg: Optional[EngineConfig] = None,
         tushare_provider: Optional[TushareProvider] = None,
         dividend_mode: str = "constituent",
+        trade_calendar: Optional[TradeCalendar] = None,
     ) -> None:
         self.cfg = cfg or EngineConfig()
         self.pricer = CostOfCarryPricer()
+        # Holiday-adjusted expiry needs a CFFEX trade calendar. One may be
+        # injected (tests, demo mode); otherwise it is fetched lazily from
+        # Tushare when the engine owns a provider. Without either, expiry
+        # falls back to the unadjusted 3rd Friday.
+        self._trade_calendar: Optional[TradeCalendar] = trade_calendar
+        self._calendar_lock = threading.Lock()
+        self._calendar_fetch_failed = False
 
         if market_data and rate_data and dy_provider:
             self.market_data = market_data
@@ -140,9 +158,40 @@ class PricingEngine:
                 return sorted({str(x).strip() for x in active})
         return discover_default_live_contract_months(asof)
 
+    def _get_trade_calendar(self, asof: date) -> Optional[TradeCalendar]:
+        if self._trade_calendar is not None:
+            return self._trade_calendar
+        if self._tushare is None or self._calendar_fetch_failed:
+            return None
+        with self._calendar_lock:
+            if self._trade_calendar is not None:
+                return self._trade_calendar
+            if self._calendar_fetch_failed:
+                return None
+            start = (asof - timedelta(days=_CALENDAR_LOOKBACK_DAYS)).strftime("%Y%m%d")
+            end = (asof + timedelta(days=_CALENDAR_LOOKAHEAD_DAYS)).strftime("%Y%m%d")
+            try:
+                self._trade_calendar = self._tushare.trade_calendar(exchange="CFFEX", start_date=start, end_date=end)
+            except Exception:  # noqa: BLE001 - any upstream failure degrades to 3rd-Friday rule
+                self._calendar_fetch_failed = True
+                logger.warning("CFFEX trade calendar unavailable; expiry falls back to 3rd Friday", exc_info=True)
+                return None
+            return self._trade_calendar
+
+    def resolve_expiry(self, year_month: str, asof: date | str = "today") -> date:
+        """Holiday-adjusted CFFEX expiry when a trade calendar is available, else the 3rd Friday."""
+        asof_dt = self.resolve_asof(asof)
+        cal = self._get_trade_calendar(asof_dt)
+        if cal is not None:
+            try:
+                return ExpiryCalendar.get_cffex_expiry(year_month, trade_calendar=cal)
+            except ValueError:
+                logger.warning("Trade calendar does not cover contract %s; using 3rd Friday", year_month)
+        return ExpiryCalendar.get_cffex_expiry(year_month)
+
     def price_contract(self, index: IndexSpec, year_month: str, asof: date | str) -> PricingResult:
         asof_dt = self.resolve_asof(asof)
-        expiry = ExpiryCalendar.get_cffex_expiry(year_month)
+        expiry = self.resolve_expiry(year_month, asof_dt)
         contract = ContractSpec(index.product, year_month, expiry)
         fut_code = f"{contract.product}{contract.year_month}.CFX"
 
@@ -171,7 +220,7 @@ class BatchRunner:
                         "Date": asof_dt.strftime("%Y-%m-%d"),
                         "Product": product,
                         "Contract": ym,
-                        "Days_To_Expiry": int(res.inputs.T * 365),
+                        "Days_To_Expiry": int(round(res.inputs.T * 365)),
                         "Spot_Close": round(res.inputs.S, 2),
                         "Fut_Close": round(res.inputs.F, 2),
                         "r": round(res.inputs.r, 6),
@@ -227,7 +276,7 @@ class LiveMonitor:
                 "Signal": res.signal,
                 "r": round(res.inputs.r, 6),
                 "q": round(res.inputs.q, 6),
-                "Days_To_Expiry": int(res.inputs.T * 365),
+                "Days_To_Expiry": int(round(res.inputs.T * 365)),
             }
 
         with ThreadPoolExecutor(max_workers=self.max_workers) as executor:

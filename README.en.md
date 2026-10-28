@@ -60,7 +60,7 @@ Notes:
 - The repository does not ship with any real token
 - `.env`, caches, SQLite files, logs, and raw Tushare data must stay local
 
-See [.env.example](/Users/gamsing/Downloads/untitled%20folder/.env.example) for placeholders.
+See `.env.example` for placeholders.
 
 ## Demo Mode
 
@@ -94,4 +94,3 @@ flowchart LR
 ## Disclaimer
 
 This is an analytics tool, not investment advice. Users in mainland China should read the relevant futures risk disclosures before using it for decision support.
-

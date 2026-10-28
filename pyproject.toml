@@ -40,7 +40,7 @@ cffex-monitor = "index_pricing.streamlit_launcher:main"
 
 [tool.setuptools]
 packages = ["index_pricing"]
-py-modules = ["monitor_ui", "realtime_adapter", "price_indices", "hk_highcap_report"]
+py-modules = ["monitor_ui", "realtime_adapter"]
 
 [tool.ruff]
 target-version = "py311"
@@ -56,6 +56,7 @@ packages = ["index_pricing"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 markers = [
   "integration: tests that call free public upstream data providers",
 ]

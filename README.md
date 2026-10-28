@@ -89,7 +89,7 @@ docker compose up
 - 不应提交 `.env`、token 文件、本地缓存、SQLite 数据库或 Tushare 原始数据
 - GitHub 公共仓库只适合放代码、派生指标、占位截图和后续可公开的数据快照方案
 
-环境变量示例见 [.env.example](/Users/gamsing/Downloads/untitled%20folder/.env.example)。
+环境变量示例见 `.env.example`。
 
 ## 演示模式
 
@@ -217,4 +217,3 @@ detect-secrets scan --all-files
 ## English
 
 English readers can start from [README.en.md](README.en.md).
-

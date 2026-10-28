@@ -14,6 +14,7 @@ import pandas as pd
 import tushare as ts
 
 from index_pricing.analytics import ExpiryCalendar
+from index_pricing.calendars import TradeCalendar
 from index_pricing.engine import discover_default_live_contract_months
 from index_pricing.providers import TushareConfig, TushareProvider
 
@@ -31,12 +32,15 @@ _ACTIVE_CONTRACTS_CACHE: Dict[str, Tuple[float, List[str]]] = {}
 _MAIN_MAPPING_CACHE: Dict[str, Tuple[float, str]] = {}
 _HEALTH_CACHE: Dict[str, Tuple[float, Dict[str, str]]] = {}
 _PROVIDER_CACHE: Dict[str, TushareProvider] = {}
+# CFFEX trade calendar: (cached_ts, calendar) — None calendar means fetch failed.
+_TRADE_CALENDAR_CACHE: Dict[str, Tuple[float, Optional[TradeCalendar]]] = {}
 
 # ── TTL constants ─────────────────────────────────────────────────────────
 _LAST_TTL_SECONDS = 50
 _ACTIVE_CONTRACTS_TTL_SECONDS = 300
 _MAPPING_TTL_SECONDS = 60
 _HEALTH_TTL_SECONDS = 30
+_TRADE_CALENDAR_TTL_SECONDS = 6 * 3600
 _GLOBAL_BATCH_TTL_SECONDS = 15   # how often the big batch prefetch runs
 _DEFAULT_RATE = 0.015
 
@@ -568,6 +572,17 @@ def get_main_contracts_rt_min(main_codes: List[str], frequency: str = "1MIN") ->
     return out
 
 
+def _normalize_daily_minute_bars(df: Optional[pd.DataFrame]) -> pd.DataFrame:
+    """Shared post-processing for rt_*_min_daily output: normalise columns, sort ascending by time."""
+    if df is None or df.empty:
+        return pd.DataFrame()
+    out = _normalize_rt_df(df)
+    time_col = _get_time_col(out)
+    if time_col:
+        out = out.sort_values(time_col, ascending=True)
+    return out.reset_index(drop=True)
+
+
 def get_intraday_minute_bars(ts_code: str, freq: str = "1MIN") -> pd.DataFrame:
     """
     Fetch today's full intraday minute bars for a futures contract via rt_fut_min_daily.
@@ -575,14 +590,19 @@ def get_intraday_minute_bars(ts_code: str, freq: str = "1MIN") -> pd.DataFrame:
     """
     code = str(ts_code).strip().upper()
     try:
-        df = _get_pro().rt_fut_min_daily(ts_code=code, freq=freq)
-        if df is None or df.empty:
-            return pd.DataFrame()
-        out = _normalize_rt_df(df)
-        time_col = _get_time_col(out)
-        if time_col:
-            out = out.sort_values(time_col, ascending=True)
-        return out.reset_index(drop=True)
+        return _normalize_daily_minute_bars(_get_pro().rt_fut_min_daily(ts_code=code, freq=freq))
+    except Exception:
+        return pd.DataFrame()
+
+
+def get_intraday_spot_minute_bars(ts_code: str, freq: str = "1MIN") -> pd.DataFrame:
+    """
+    Fetch today's full intraday minute bars for a spot index via rt_idx_min_daily.
+    Same shape as get_intraday_minute_bars so the two can be aligned minute by minute.
+    """
+    code = str(ts_code).strip().upper()
+    try:
+        return _normalize_daily_minute_bars(_get_pro().rt_idx_min_daily(ts_code=code, freq=freq))
     except Exception:
         return pd.DataFrame()
 
@@ -596,9 +616,45 @@ def get_rate(asof: date, days_to_expiry: int) -> float:
         return float(_DEFAULT_RATE)
 
 
+def get_trade_calendar(asof: date) -> Optional[TradeCalendar]:
+    """
+    CFFEX trade calendar spanning roughly a year either side of ``asof``.
+    Cached for a few hours; returns None when Tushare is unreachable so callers
+    can fall back to the unadjusted 3rd-Friday expiry rule.
+    """
+    key = asof.strftime("%Y%m")
+    now = _now_ts()
+    with _LOCK:
+        cached = _TRADE_CALENDAR_CACHE.get(key)
+    if cached is not None and (now - cached[0] < _TRADE_CALENDAR_TTL_SECONDS):
+        return cached[1]
+
+    start = (asof - timedelta(days=400)).strftime("%Y%m%d")
+    end = (asof + timedelta(days=400)).strftime("%Y%m%d")
+    cal: Optional[TradeCalendar]
+    try:
+        cal = _get_provider().trade_calendar(exchange="CFFEX", start_date=start, end_date=end)
+    except Exception:
+        cal = None
+    with _LOCK:
+        _TRADE_CALENDAR_CACHE[key] = (now, cal)
+    return cal
+
+
+def resolve_expiry(ym: str, asof: date) -> date:
+    """Holiday-adjusted CFFEX expiry when the trade calendar is available, else the 3rd Friday."""
+    cal = get_trade_calendar(asof)
+    if cal is not None:
+        try:
+            return ExpiryCalendar.get_cffex_expiry(ym, trade_calendar=cal)
+        except ValueError:
+            pass
+    return ExpiryCalendar.get_cffex_expiry(ym)
+
+
 def _expiry_not_passed(ym: str, asof: date) -> bool:
     try:
-        return asof <= ExpiryCalendar.get_cffex_expiry(ym)
+        return asof <= resolve_expiry(ym, asof)
     except Exception:
         return True
 

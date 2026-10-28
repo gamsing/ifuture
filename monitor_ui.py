@@ -18,6 +18,8 @@ from index_pricing.engine import (
     PricingEngine,
     discover_default_live_contract_months,
 )
+from index_pricing.analytics import NEAR_EXPIRY_DAYS
+from index_pricing.calendars import TradeCalendar
 from index_pricing.local_store import (
     LocalDailyDividendProvider,
     LocalDailyRateProvider,
@@ -203,12 +205,30 @@ def _build_monitor(
             rate_data=rate_provider,
             dy_provider=dividend_provider,
             cfg=cfg,
+            trade_calendar=_load_cffex_calendar(adapter),
         )
         return LiveMonitor(engine=engine, products=products), realtime_enabled, source_name
 
     # Fallback mode keeps historical behavior if realtime adapter is unavailable.
     engine = PricingEngine(cfg=cfg, tushare_provider=ts_provider, dividend_mode="constituent")
     return LiveMonitor(engine=engine, products=products), realtime_enabled, source_name
+
+
+def _load_cffex_calendar(adapter) -> Optional[TradeCalendar]:
+    """Holiday-adjusted expiry needs the CFFEX calendar; None degrades to the 3rd-Friday rule."""
+    fetch = getattr(adapter, "get_trade_calendar", None)
+    if not callable(fetch):
+        return None
+    try:
+        return fetch(date.today())
+    except Exception:  # noqa: BLE001 - calendar is an enhancement, never a hard dependency
+        return None
+
+
+def _minute_key(series: pd.Series) -> pd.Series:
+    """Collapse heterogeneous Tushare time columns ('time' vs 'trade_time') to an HH:MM key."""
+    parsed = pd.to_datetime(series, errors="coerce")
+    return parsed.dt.strftime("%H:%M")
 
 
 def _deviation_style(v):
@@ -490,27 +510,58 @@ def main() -> None:
                 q = float(snap["q"]) if pd.notna(snap.get("q")) else 0.02
                 days_to_exp = float(snap["Days_To_Expiry"]) if pd.notna(snap.get("Days_To_Expiry")) else 1.0
                 T = max(days_to_exp, 0.0) / 365.0
+                spot_code = str(snap["SpotCode"]) if pd.notna(snap.get("SpotCode")) else INDEX_REGISTRY[sel_product].spot_code
 
                 if S is None or S <= 0:
                     st.warning("Cannot compute intraday deviation: spot price unavailable.")
                 else:
                     with st.spinner(f"Loading intraday minute bars for {fut_code}…"):
                         bars = adapter_for_health.get_intraday_minute_bars(fut_code)
+                        spot_fetch = getattr(adapter_for_health, "get_intraday_spot_minute_bars", None)
+                        spot_bars = spot_fetch(spot_code) if callable(spot_fetch) else pd.DataFrame()
 
                     if bars.empty or "close" not in bars.columns:
                         st.info(f"No intraday minute data available for {fut_code} today.")
                     else:
-                        FV = S * math.exp((r - q) * T)
+                        carry = math.exp((r - q) * T)
                         bars = bars.copy()
-                        bars["Deviation(%)"] = (bars["close"].astype(float) - FV) / FV * 100.0
+                        fut_time_col = "trade_time" if "trade_time" in bars.columns else ("time" if "time" in bars.columns else None)
+                        spot_time_col = None
+                        if not spot_bars.empty and "close" in spot_bars.columns:
+                            spot_time_col = "time" if "time" in spot_bars.columns else ("trade_time" if "trade_time" in spot_bars.columns else None)
 
-                        time_col = "trade_time" if "trade_time" in bars.columns else None
-                        if time_col:
-                            bars = bars.set_index(time_col)
+                        aligned = False
+                        if fut_time_col and spot_time_col:
+                            # True intraday deviation: FV_t = S_t * e^{(r-q)T}, aligned minute by minute.
+                            bars["_minute"] = _minute_key(bars[fut_time_col])
+                            spot_min = spot_bars[[spot_time_col, "close"]].copy()
+                            spot_min["_minute"] = _minute_key(spot_min[spot_time_col])
+                            spot_min = spot_min.dropna(subset=["_minute"]).drop_duplicates("_minute", keep="last")
+                            spot_min = spot_min.rename(columns={"close": "spot_close"})[["_minute", "spot_close"]]
+                            bars = bars.merge(spot_min, on="_minute", how="left")
+                            if bars["spot_close"].notna().any():
+                                fv_t = bars["spot_close"].astype(float) * carry
+                                bars["Deviation(%)"] = (bars["close"].astype(float) - fv_t) / fv_t * 100.0
+                                aligned = True
 
+                        if not aligned:
+                            # Fallback keeps the chart alive but it only reflects futures moves.
+                            FV = S * carry
+                            bars["Deviation(%)"] = (bars["close"].astype(float) - FV) / FV * 100.0
+                            st.warning(
+                                "现货分钟线不可用，已退回静态现货价计算：曲线仅反映期货自身涨跌，不是真实日内基差。"
+                            )
+
+                        if fut_time_col:
+                            bars = bars.set_index(fut_time_col)
+
+                        FV_now = S * carry
                         st.caption(
-                            f"{fut_code} | Spot={S:.2f}  FV={FV:.2f}  r={r:.4f}  q={q:.4f}  T={days_to_exp:.0f}d"
+                            f"{fut_code} | Spot={S:.2f}  FV={FV_now:.2f}  r={r:.4f}  q={q:.4f}  T={days_to_exp:.0f}d"
+                            + ("  | 逐分钟现货对齐" if aligned else "")
                         )
+                        if days_to_exp <= NEAR_EXPIRY_DAYS:
+                            st.caption("临近交割（DTE ≤ 2 天）：年化类指标失真，仅供参考。")
                         st.line_chart(bars["Deviation(%)"], width="stretch")
 
                         # Summary stats
