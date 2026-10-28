@@ -57,7 +57,14 @@ def run(
     if ev is None:
         ev = events([EV_A])
     return contract_dividend_yield(
-        asof=asof, expiry=expiry, spot=spot, rate=rate, weights=w, prices=p, events=ev, weight_unit=weight_unit  # type: ignore[arg-type]
+        asof=asof,
+        expiry=expiry,
+        spot=spot,
+        rate=rate,
+        weights=w,
+        prices=p,
+        events=ev,
+        weight_unit=weight_unit,  # type: ignore[arg-type]
     )
 
 
@@ -100,8 +107,18 @@ def test_result_fields_and_T_and_inputs_untouched() -> None:
     assert res.T == TimeToMaturity.compute_T(ASOF, EXPIRY)[1]
     assert res.asof == ASOF and res.expiry == EXPIRY and res.spot == SPOT and res.weight_unit == "fraction"
     for name in (
-        "confirmed_points", "confirmed_pv", "predicted_points", "predicted_pv", "unscheduled_points",
-        "q_eff", "quality", "n_confirmed", "n_predicted", "n_unscheduled", "n_lookahead_dropped", "schedule",
+        "confirmed_points",
+        "confirmed_pv",
+        "predicted_points",
+        "predicted_pv",
+        "unscheduled_points",
+        "q_eff",
+        "quality",
+        "n_confirmed",
+        "n_predicted",
+        "n_unscheduled",
+        "n_lookahead_dropped",
+        "schedule",
     ):
         assert hasattr(res, name)
     pd.testing.assert_frame_equal(w, w0)
@@ -297,11 +314,13 @@ def test_missing_weight_on_confirmed_is_incomplete() -> None:
 
 def test_missing_price_on_predicted_or_unscheduled_keeps_q_eff() -> None:
     p = prices([{"ts_code": "A", "close": 10.0}])
-    ev = events([
-        EV_A,
-        {**EV_A, "ts_code": "B", "status": "predicted"},
-        {**EV_A, "ts_code": "B", "end_date": "20260630", "ex_ann_date": None},
-    ])
+    ev = events(
+        [
+            EV_A,
+            {**EV_A, "ts_code": "B", "status": "predicted"},
+            {**EV_A, "ts_code": "B", "end_date": "20260630", "ex_ann_date": None},
+        ]
+    )
     res = run(p=p, ev=ev)
     assert res.quality == "ok" and res.q_eff is not None and res.q_eff > 0
     assert res.n_predicted == 1 and res.n_unscheduled == 1
@@ -325,20 +344,24 @@ def test_zero_cash_on_unpriced_name_keeps_quality_ok() -> None:
 
 
 def test_trade_date_cross_section() -> None:
-    w = weights([
-        {"ts_code": "A", "weight": 0.01, "trade_date": "20260430"},
-        {"ts_code": "A", "weight": 0.05, "trade_date": "20260515"},
-        {"ts_code": "A", "weight": 0.50, "trade_date": "20260531"},
-    ])
+    w = weights(
+        [
+            {"ts_code": "A", "weight": 0.01, "trade_date": "20260430"},
+            {"ts_code": "A", "weight": 0.05, "trade_date": "20260515"},
+            {"ts_code": "A", "weight": 0.50, "trade_date": "20260531"},
+        ]
+    )
     assert run(w=w).confirmed_points == 8.0
 
 
 def test_name_missing_from_latest_cross_section_is_missing_not_resurrected() -> None:
-    w = weights([
-        {"ts_code": "A", "weight": 0.05, "trade_date": "20260430"},
-        {"ts_code": "B", "weight": 0.10, "trade_date": "20260430"},
-        {"ts_code": "B", "weight": 0.10, "trade_date": "20260510"},
-    ])
+    w = weights(
+        [
+            {"ts_code": "A", "weight": 0.05, "trade_date": "20260430"},
+            {"ts_code": "B", "weight": 0.10, "trade_date": "20260430"},
+            {"ts_code": "B", "weight": 0.10, "trade_date": "20260510"},
+        ]
+    )
     res = run(w=w)
     assert res.quality == "incomplete" and res.schedule.iloc[0]["reason"] == "missing_weight"
 
@@ -382,7 +405,9 @@ def test_missing_event_column_raises(column: str) -> None:
         run(ev=events([EV_A]).drop(columns=[column]))
 
 
-@pytest.mark.parametrize("frame, column", [("weights", "ts_code"), ("weights", "weight"), ("prices", "ts_code"), ("prices", "close")])
+@pytest.mark.parametrize(
+    "frame, column", [("weights", "ts_code"), ("weights", "weight"), ("prices", "ts_code"), ("prices", "close")]
+)
 def test_missing_weight_or_price_column_raises(frame: str, column: str) -> None:
     kwargs = {"w": W.drop(columns=[column])} if frame == "weights" else {"p": P.drop(columns=[column])}
     with pytest.raises(ValueError, match=f"{frame}.{column}"):
@@ -390,7 +415,11 @@ def test_missing_weight_or_price_column_raises(frame: str, column: str) -> None:
 
 
 def test_date_formats_accepted() -> None:
-    a = run(asof="20260515", expiry="2026-06-19", ev=events([{**EV_A, "ex_date": date(2026, 6, 1), "ann_date": "2026-04-20"}]))
+    a = run(
+        asof="20260515",
+        expiry="2026-06-19",
+        ev=events([{**EV_A, "ex_date": date(2026, 6, 1), "ann_date": "2026-04-20"}]),
+    )
     b = run()
     assert a.q_eff == b.q_eff and a.T == b.T
 
@@ -399,13 +428,15 @@ def test_date_formats_accepted() -> None:
 
 
 def test_schedule_columns_buckets_and_counts() -> None:
-    ev = events([
-        EV_A,                                                               # confirmed / ok
-        {**EV_A, "ts_code": "B", "ex_ann_date": None},                      # unscheduled
-        {**EV_A, "ts_code": "B", "end_date": "20260630", "status": "predicted"},  # predicted
-        {**EV_A, "ts_code": "A", "end_date": "20260630", "ex_date": "20260701"},  # excluded / out_of_window
-        {**EV_A, "ts_code": "Z", "end_date": "20260630"},                   # confirmed / missing_weight
-    ])
+    ev = events(
+        [
+            EV_A,  # confirmed / ok
+            {**EV_A, "ts_code": "B", "ex_ann_date": None},  # unscheduled
+            {**EV_A, "ts_code": "B", "end_date": "20260630", "status": "predicted"},  # predicted
+            {**EV_A, "ts_code": "A", "end_date": "20260630", "ex_date": "20260701"},  # excluded / out_of_window
+            {**EV_A, "ts_code": "Z", "end_date": "20260630"},  # confirmed / missing_weight
+        ]
+    )
     res = run(ev=ev)
     s = res.schedule
     assert list(s.columns) == list(SCHEDULE_COLUMNS)
@@ -422,3 +453,120 @@ def test_null_ts_code_raises_everywhere() -> None:
         run(w=weights([{"ts_code": None, "weight": 0.05}]))
     with pytest.raises(ValueError, match="prices.ts_code"):
         run(p=prices([{"ts_code": float("nan"), "close": 10.0}]))
+
+
+# ── step 3: engine-facing pure helpers ──────────────────────────────────────
+
+
+from index_pricing.dividends import (  # noqa: E402
+    annualized_basis,
+    asof_constituents,
+    dividend_adjusted_annualized_basis,
+    dividend_q_gap,
+    resolve_discrete_dividend,
+)
+
+R_ASOF = date(2026, 5, 6)
+R_EXPIRY = date(2026, 6, 19)
+R_W = pd.DataFrame([{"ts_code": "600000.SH", "weight": 10.0}, {"ts_code": "600001.SH", "weight": 85.0}])
+R_P = pd.DataFrame([{"ts_code": "600000.SH", "close": 20.0}, {"ts_code": "600001.SH", "close": 10.0}])
+R_EV = pd.DataFrame(
+    [
+        {
+            "ts_code": "600000.SH",
+            "end_date": "20251231",
+            "cash_div": 1.0,
+            "ann_date": "20260420",
+            "ex_ann_date": "20260504",
+            "ex_date": "20260601",
+            "status": "confirmed",
+        }
+    ]
+)
+
+
+def resolve(**kw: object) -> object:
+    args: dict[str, object] = {
+        "asof": R_ASOF,
+        "expiry": R_EXPIRY,
+        "spot": 4000.0,
+        "rate": 0.0,
+        "weights": R_W,
+        "prices": R_P,
+        "events": R_EV,
+    }
+    args.update(kw)
+    return resolve_discrete_dividend(**args)  # type: ignore[arg-type]
+
+
+def test_resolver_use_q_with_percent_weights_not_renormalised() -> None:
+    dec = resolve()
+    assert dec.action == "use_q" and dec.fallback_reason is None and dec.days_to_expiry == 44
+    assert dec.result is not None and dec.result.confirmed_points == pytest.approx(20.0)
+    assert dec.q == pytest.approx(-math.log(1 - 20.0 / 4000.0) / (44 / 365))
+
+
+def test_resolver_order_tenor_first_reads_nothing() -> None:
+    dec = resolve(expiry=R_ASOF, weights="not a frame", prices="x", events="y")
+    assert dec.action == "non_positive_tenor" and dec.q == 0.0 and dec.result is None
+
+
+@pytest.mark.parametrize(
+    "kw, reason",
+    [
+        ({"weights": None}, "no_weights"),
+        ({"weights": pd.DataFrame(columns=["ts_code", "weight"])}, "no_weights"),
+        ({"weights": R_W.assign(trade_date="20260507")}, "no_weights"),
+        ({"weights": R_W.assign(weight=[10.0, 79.99])}, "weight_sum"),
+        ({"weights": R_W.assign(weight=[10.0, 100.01])}, "weight_sum"),
+        ({"prices": None}, "no_closes"),
+        ({"prices": pd.DataFrame(columns=["ts_code", "close"])}, "no_closes"),
+        ({"prices": R_P.assign(trade_date="20260507")}, "no_closes"),
+        ({"events": None}, "no_events"),
+        ({"events": R_EV.iloc[0:0]}, "no_events"),
+    ],
+)
+def test_resolver_fallback_reasons(kw: dict[str, object], reason: str) -> None:
+    dec = resolve(**kw)
+    assert dec.action == "fallback" and dec.fallback_reason == reason and dec.q is None and dec.result is None
+
+
+def test_resolver_weight_sum_bounds_inclusive_and_order() -> None:
+    assert resolve(weights=R_W.assign(weight=[10.0, 80.0])).action == "use_q"
+    assert resolve(weights=R_W.assign(weight=[10.0, 100.0])).action == "use_q"
+    # weight_sum beats no_closes; no_weights beats weight_sum
+    assert resolve(weights=R_W.assign(weight=[1.0, 1.0]), prices=None).fallback_reason == "weight_sum"
+    assert resolve(weights=None, prices=None, events=None).fallback_reason == "no_weights"
+    assert resolve(prices=None, events=None).fallback_reason == "no_closes"
+
+
+def test_resolver_incomplete_and_value_error_propagates() -> None:
+    dec = resolve(prices=R_P.iloc[1:2])  # 600000 has no close
+    assert dec.action == "incomplete" and dec.q is None and dec.result is not None
+    with pytest.raises(ValueError, match="duplicate"):
+        resolve(weights=pd.concat([R_W, R_W]))
+
+
+def test_resolver_real_zero() -> None:
+    dec = resolve(events=R_EV.assign(ex_date="20260701"))
+    assert dec.action == "use_q" and dec.q == 0.0 and dec.result is not None and dec.result.quality == "ok"
+
+
+def test_asof_constituents_latest_snapshot_only() -> None:
+    w = pd.DataFrame(
+        [
+            {"ts_code": "A", "weight": 50.0, "trade_date": "20260331"},
+            {"ts_code": "B", "weight": 50.0, "trade_date": "20260430"},
+            {"ts_code": "C", "weight": 50.0, "trade_date": "20260531"},
+        ]
+    )
+    assert asof_constituents(w, R_ASOF) == ["B"]
+    assert asof_constituents(R_W, "20260506") == ["600000.SH", "600001.SH"]
+
+
+def test_annualized_basis_helpers() -> None:
+    assert annualized_basis(4000.0, 3980.0, 44) == pytest.approx((3980 - 4000) / 4000 * 365 / 44)
+    assert dividend_adjusted_annualized_basis(4000.0, 3980.0, 44, 20.0) == pytest.approx(0.0, abs=1e-15)
+    assert annualized_basis(4000.0, 3980.0, 0) is None and annualized_basis(0.0, 10.0, 10) is None
+    assert dividend_adjusted_annualized_basis(4000.0, 3980.0, 0, 20.0) is None
+    assert dividend_q_gap(0.01, 0.025) == pytest.approx(0.015) and dividend_q_gap(0.03, 0.025) < 0

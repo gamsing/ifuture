@@ -67,6 +67,30 @@ class PricingInputs:
 
 
 @dataclass(frozen=True)
+class DividendDiagnostics:
+    """
+    What the discrete-dividend path did for one contract. Unrounded.
+
+    action: "use_q" | "fallback" | "non_positive_tenor"
+    quality: "ok" | "fallback_dv_ttm" | "non_positive_tenor"
+    fallback_reason: no_weights | weight_sum | no_closes | no_events | no_event_provider | None
+    div_points: confirmed index points in (asof, expiry] (not present value)
+    """
+
+    action: str
+    quality: str
+    fallback_reason: str | None
+    q_disc: float | None
+    div_points: float | None
+    div_points_predicted: float | None
+    div_points_unscheduled: float | None
+    ann_basis: float | None
+    ann_basis_dvadj: float | None
+    q_gap: float | None
+    n_lookahead_dropped: int | None
+
+
+@dataclass(frozen=True)
 class PricingResult:
     FV: float
     deviation: float
@@ -74,3 +98,4 @@ class PricingResult:
     inputs: PricingInputs
     implied_q: float
     implied_r: float
+    dividends: DividendDiagnostics | None = None

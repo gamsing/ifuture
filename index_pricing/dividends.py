@@ -18,7 +18,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Any, Literal, Optional
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -26,6 +26,9 @@ import pandas as pd
 from .analytics import TimeToMaturity
 
 WeightUnit = Literal["fraction", "percent"]
+Action = Literal["use_q", "fallback", "incomplete", "non_positive_tenor"]
+FallbackReason = Literal["no_weights", "weight_sum", "no_closes", "no_events"]
+WEIGHT_SUM_BOUNDS: tuple[float, float] = (90.0, 110.0)  # percent
 Quality = Literal["ok", "incomplete", "non_positive_tenor"]
 Bucket = Literal["confirmed", "predicted", "unscheduled", "excluded"]
 Reason = Literal["ok", "out_of_window", "missing_price", "missing_weight", "ex_date_not_announced"]
@@ -52,6 +55,10 @@ _STATUSES = ("confirmed", "predicted")
 _WEIGHT_UNITS = ("fraction", "percent")
 
 
+class DiscreteDividendError(ValueError):
+    """A confirmed in-window dividend could not be priced (missing weight or close)."""
+
+
 @dataclass(frozen=True)
 class ContractDividendYield:
     asof: date
@@ -65,7 +72,7 @@ class ContractDividendYield:
     predicted_points: float
     predicted_pv: float
     unscheduled_points: float
-    q_eff: Optional[float]
+    q_eff: float | None
     quality: Quality
     n_confirmed: int
     n_predicted: int
@@ -102,12 +109,12 @@ def _to_date(value: Any, column: str) -> date:
     raise ValueError(f"{column}: unparseable date {value!r} (expected date, YYYYMMDD or YYYY-MM-DD)")
 
 
-def _parse_date_column(df: pd.DataFrame, column: str, *, required: bool) -> list[Optional[date]]:
+def _parse_date_column(df: pd.DataFrame, column: str, *, required: bool) -> list[date | None]:
     if column not in df.columns:
         if required:
             raise ValueError(f"{column}: required column missing")
         return [None] * len(df)
-    out: list[Optional[date]] = []
+    out: list[date | None] = []
     for value in df[column].tolist():
         if _is_null(value):
             if required:
@@ -142,7 +149,7 @@ def _snapshot(df: pd.DataFrame, frame: str, required: tuple[str, ...], asof: dat
         dates = _parse_date_column(out, "trade_date", required=True)
         keep = [d is not None and d <= asof for d in dates]
         out = out[keep].reset_index(drop=True)
-        kept_dates = [d for d, k in zip(dates, keep) if k and d is not None]
+        kept_dates = [d for d, k in zip(dates, keep, strict=True) if k and d is not None]
         if kept_dates:
             latest = max(kept_dates)
             out = out[[d == latest for d in kept_dates]].reset_index(drop=True)
@@ -165,13 +172,13 @@ def _weight_map(weights: pd.DataFrame, asof: date, weight_unit: WeightUnit) -> d
         values = values / 100.0
     if ((values < 0.0) | (values > 1.0)).any():
         raise ValueError(f"weights.weight: weight outside [0, 1] after '{weight_unit}' conversion")
-    return {str(c): float(w) for c, w in zip(snap["ts_code"].tolist(), values.tolist())}
+    return {str(c): float(w) for c, w in zip(snap["ts_code"].tolist(), values.tolist(), strict=True)}
 
 
 def _price_map(prices: pd.DataFrame, asof: date) -> dict[str, float]:
     snap = _snapshot(prices, "prices", PRICE_REQUIRED_COLUMNS, asof)
     values = pd.to_numeric(snap["close"], errors="coerce").astype(float)
-    return {str(c): float(p) for c, p in zip(snap["ts_code"].tolist(), values.tolist())}
+    return {str(c): float(p) for c, p in zip(snap["ts_code"].tolist(), values.tolist(), strict=True)}
 
 
 # ── events ───────────────────────────────────────────────────────────────────
@@ -189,7 +196,7 @@ def _prepare_events(events: pd.DataFrame, asof: date) -> tuple[pd.DataFrame, int
     keep = [a is not None and a <= asof for a in ann]
     n_lookahead = int(len(keep) - sum(keep))
     ev = ev[keep].reset_index(drop=True)
-    ev["_ann"] = [a for a, k in zip(ann, keep) if k]
+    ev["_ann"] = [a for a, k in zip(ann, keep, strict=True) if k]
     if ev.empty:
         return ev, n_lookahead
 
@@ -230,14 +237,16 @@ def _prepare_events(events: pd.DataFrame, asof: date) -> tuple[pd.DataFrame, int
 
     # Supersession: among rows with an end_date, latest ann_date per (ts_code, end_date) wins; ties -> last.
     winner: dict[tuple[str, date], int] = {}
-    for idx, code, end, a in zip(ev.index.tolist(), ev["ts_code"].tolist(), ev["_end"].tolist(), ev["_ann"].tolist()):
+    for idx, code, end, a in zip(
+        ev.index.tolist(), ev["ts_code"].tolist(), ev["_end"].tolist(), ev["_ann"].tolist(), strict=True
+    ):
         if end is None:
             continue
         key = (str(code), end)
         prev = winner.get(key)
         if prev is None or a >= ev.at[prev, "_ann"]:
             winner[key] = idx
-    kept_idx = {idx for idx, end in zip(ev.index.tolist(), ev["_end"].tolist()) if end is None}
+    kept_idx = {idx for idx, end in zip(ev.index.tolist(), ev["_end"].tolist(), strict=True) if end is None}
     kept_idx.update(winner.values())
     ev = ev.loc[sorted(kept_idx)].reset_index(drop=True)
     return ev, n_lookahead
@@ -288,11 +297,11 @@ def contract_dividend_yield(
         cash = float(r["_cash"])
         status = str(r["_status"])
         incl = float(r["_incl"])
-        ex: Optional[date] = r["_ex"]
-        ex_ann: Optional[date] = r["_ex_ann"]
+        ex: date | None = r["_ex"]
+        ex_ann: date | None = r["_ex_ann"]
         bucket: str
         reason: str
-        ex_out: Optional[date] = ex
+        ex_out: date | None = ex
 
         if cash == 0.0:
             bucket, reason = "excluded", "ok"
@@ -374,13 +383,10 @@ def contract_dividend_yield(
     predicted_pv = _sum("predicted", "pv_points")
     unscheduled_points = _sum("unscheduled", "index_points")
 
-    incomplete = (
-        not schedule.empty
-        and bool(((schedule["bucket"] == "confirmed") & (schedule["reason"] != "ok")).any())
-    )
+    incomplete = not schedule.empty and bool(((schedule["bucket"] == "confirmed") & (schedule["reason"] != "ok")).any())
 
     quality: Quality
-    q_eff: Optional[float]
+    q_eff: float | None
     if T <= 0.0:
         quality, q_eff = "non_positive_tenor", None
     elif confirmed_pv >= spot_f:
@@ -389,7 +395,7 @@ def contract_dividend_yield(
         quality, q_eff = "incomplete", None
     else:
         quality = "ok"
-        q_eff = -math.log(1.0 - confirmed_pv / spot_f) / T
+        q_eff = (-math.log(1.0 - confirmed_pv / spot_f) / T) + 0.0  # + 0.0 turns -0.0 into 0.0
 
     return ContractDividendYield(
         asof=asof_d,
@@ -411,3 +417,132 @@ def contract_dividend_yield(
         n_lookahead_dropped=n_lookahead,
         schedule=schedule,
     )
+
+
+# ── engine-facing decision layer (pure) ─────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class DiscreteDividendDecision:
+    """
+    What the engine should do with one contract's dividend inputs.
+
+    q: the yield to feed the unchanged pricer — q_eff on use_q (0.0 allowed),
+       0.0 on non_positive_tenor, None on fallback / incomplete.
+    """
+
+    action: Action
+    fallback_reason: FallbackReason | None
+    q: float | None
+    result: ContractDividendYield | None
+    days_to_expiry: int
+
+
+def _asof_weight_snapshot(weights: pd.DataFrame, asof: date) -> pd.DataFrame:
+    return _snapshot(weights, "weights", WEIGHT_REQUIRED_COLUMNS, asof)
+
+
+def asof_weight_sum(weights: pd.DataFrame | None, asof: date | str) -> float | None:
+    """Sum of the as-of weight cross-section (vendor units, percent here); None when there is no snapshot."""
+    if weights is None or weights.empty:
+        return None
+    snap = _asof_weight_snapshot(weights, _to_date(asof, "asof"))
+    if snap.empty:
+        return None
+    return float(pd.to_numeric(snap["weight"], errors="coerce").fillna(0.0).sum())
+
+
+def has_asof_prices(prices: pd.DataFrame | None, asof: date | str) -> bool:
+    """True when the as-of price cross-section (latest trade_date <= asof) has at least one row."""
+    if prices is None or prices.empty:
+        return False
+    return not _snapshot(prices, "prices", PRICE_REQUIRED_COLUMNS, _to_date(asof, "asof")).empty
+
+
+def asof_constituents(weights: pd.DataFrame, asof: date | str) -> list[str]:
+    """ts_codes in the as-of weight cross-section (latest trade_date <= asof), in frame order."""
+    snap = _asof_weight_snapshot(weights, _to_date(asof, "asof"))
+    return [str(c) for c in snap["ts_code"].tolist()]
+
+
+def resolve_discrete_dividend(
+    *,
+    asof: date | str,
+    expiry: date | str,
+    spot: float,
+    rate: float,
+    weights: pd.DataFrame | None,
+    prices: pd.DataFrame | None,
+    events: pd.DataFrame | None,
+) -> DiscreteDividendDecision:
+    """
+    Decide, in this order, with first match winning:
+    tenor <= 0 -> non_positive_tenor (nothing read);
+    weights None / as-of-empty -> fallback no_weights;
+    as-of weight sum (percent) outside [90, 110] -> fallback weight_sum;
+    prices None / as-of-empty -> fallback no_closes;
+    events None / zero rows -> fallback no_events;
+    else contract_dividend_yield(weight_unit="percent"): incomplete -> incomplete, ok -> use_q.
+    ValueError from contract_dividend_yield propagates; it is not a fallback.
+    """
+    asof_d = _to_date(asof, "asof")
+    expiry_d = _to_date(expiry, "expiry")
+    days, _ = TimeToMaturity.compute_T(asof_d, expiry_d)
+    if days <= 0:
+        return DiscreteDividendDecision("non_positive_tenor", None, 0.0, None, days)
+
+    total = asof_weight_sum(weights, asof_d)
+    if total is None:
+        return DiscreteDividendDecision("fallback", "no_weights", None, None, days)
+    if not (WEIGHT_SUM_BOUNDS[0] <= total <= WEIGHT_SUM_BOUNDS[1]):
+        return DiscreteDividendDecision("fallback", "weight_sum", None, None, days)
+
+    if not has_asof_prices(prices, asof_d):
+        return DiscreteDividendDecision("fallback", "no_closes", None, None, days)
+    if events is None or len(events) == 0:
+        return DiscreteDividendDecision("fallback", "no_events", None, None, days)
+
+    res = contract_dividend_yield(
+        asof=asof_d,
+        expiry=expiry_d,
+        spot=spot,
+        rate=rate,
+        weights=weights,
+        prices=prices,
+        events=events,
+        weight_unit="percent",
+    )
+    if res.quality == "incomplete":
+        return DiscreteDividendDecision("incomplete", None, None, res, days)
+    if res.quality == "non_positive_tenor":  # unreachable given the days check; keep the contract honest
+        return DiscreteDividendDecision("non_positive_tenor", None, 0.0, res, days)
+    assert res.q_eff is not None
+    return DiscreteDividendDecision("use_q", None, float(res.q_eff), res, days)
+
+
+def unpriced_confirmed_codes(result: ContractDividendYield, limit: int = 10) -> list[str]:
+    """ts_codes of confirmed in-window rows that lack a weight or a positive close."""
+    sched = result.schedule
+    if sched.empty:
+        return []
+    mask = (sched["bucket"] == "confirmed") & (sched["reason"].isin(["missing_weight", "missing_price"]))
+    return [str(c) for c in sched.loc[mask, "ts_code"].tolist()[:limit]]
+
+
+def annualized_basis(spot: float, futures: float, days_to_expiry: int) -> float | None:
+    """(F - S) / S * 365 / days; None when days <= 0 or spot <= 0."""
+    if days_to_expiry <= 0 or spot <= 0:
+        return None
+    return (futures - spot) / spot * 365.0 / float(days_to_expiry)
+
+
+def dividend_adjusted_annualized_basis(
+    spot: float, futures: float, days_to_expiry: int, confirmed_points: float
+) -> float | None:
+    """分红调整基差: confirmed index points (gross, not PV) added back to F, then annualized."""
+    return annualized_basis(spot, futures + confirmed_points, days_to_expiry)
+
+
+def dividend_q_gap(q_eff: float, implied_q: float) -> float:
+    """implied_q - q_eff, unrounded. Positive: futures imply more dividend than confirmed 分红."""
+    return float(implied_q) - float(q_eff)

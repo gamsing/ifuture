@@ -32,3 +32,15 @@ class DividendEventProvider(Protocol):
         end_date_from: date | None = None,
         end_date_to: date | None = None,
     ) -> pd.DataFrame: ...
+
+
+class IndexWeightProvider(Protocol):
+    """As-of index constituent weights: columns ts_code, weight (percent), optional trade_date / index_code."""
+
+    def get_index_weights(self, index_code: str, asof: date) -> pd.DataFrame: ...
+
+
+class ConstituentCloseProvider(Protocol):
+    """不复权 closes for one session <= asof: columns ts_code, trade_date, close."""
+
+    def get_constituent_closes(self, asof: date) -> pd.DataFrame: ...

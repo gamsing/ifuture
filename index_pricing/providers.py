@@ -1,24 +1,29 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
-from datetime import date, datetime, timedelta
-from pathlib import Path
 import threading
 import time
-from typing import Callable, Dict, Optional, Sequence, Tuple
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import date, timedelta
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from scipy.interpolate import interp1d
 import tushare as ts
+from scipy.interpolate import interp1d
 
 from .cache import CachePolicy, DiskCache
 from .calendars import TradeCalendar
-from .interfaces import DividendYieldProvider, MarketDataProvider, RateProvider
+from .interfaces import (
+    ConstituentCloseProvider,
+    DividendYieldProvider,
+    IndexWeightProvider,
+    MarketDataProvider,
+    RateProvider,
+)
 from .models import IndexSpec
 from .retry import with_retry
-
 
 DIVIDEND_RAW_COLUMNS: tuple[str, ...] = (
     "ts_code",
@@ -30,6 +35,9 @@ DIVIDEND_RAW_COLUMNS: tuple[str, ...] = (
     "imp_ann_date",
 )
 DIVIDEND_ROW_CAP = 2000
+DAILY_CLOSE_COLUMNS: tuple[str, ...] = ("ts_code", "trade_date", "close")
+_WEIGHT_LOOKBACK_DAYS = 100
+_CLOSE_MAX_LOOKBACK_DAYS = 16
 
 
 def _ymd(d: date | str) -> str:
@@ -40,8 +48,8 @@ def _ymd(d: date | str) -> str:
 
 @dataclass(frozen=True)
 class TushareConfig:
-    token: Optional[str] = None
-    cache_dir: Optional[Path] = None
+    token: str | None = None
+    cache_dir: Path | None = None
     cache_policy: CachePolicy = CachePolicy(enabled=True, ttl_seconds=24 * 3600)
 
 
@@ -142,7 +150,7 @@ class TushareProvider:
         }
 
     @with_retry()
-    def index_dividend_yield(self, ts_code: str, trade_date: str) -> Optional[float]:
+    def index_dividend_yield(self, ts_code: str, trade_date: str) -> float | None:
         """
         Try to read dividend yield directly from index_dailybasic if available.
         Returns a decimal (e.g. 0.02), or None if not available.
@@ -214,6 +222,27 @@ class TushareProvider:
                     f"dividend: {len(df)} rows for {kwargs} hits the {DIVIDEND_ROW_CAP}-row cap; narrow the selector"
                 )
             return df
+
+        df = self._cached(key, fetch)
+        return df.copy()
+
+    @with_retry()
+    def _daily_raw(self, **kwargs: str) -> pd.DataFrame:
+        # Only the vendor call is retried; schema failures are not transient.
+        return self.pro.daily(**kwargs)
+
+    def daily_closes(self, trade_date: str) -> pd.DataFrame:
+        """不复权 closes for every A-share on one session (one ``pro.daily(trade_date=)`` call, no adj)."""
+        key = f"daily:{trade_date}:closes"
+
+        def fetch() -> pd.DataFrame:
+            df = self._daily_raw(trade_date=trade_date)
+            if df is None:
+                raise ValueError("Unexpected daily payload from Tushare (None)")
+            missing = [c for c in DAILY_CLOSE_COLUMNS if c not in df.columns]
+            if missing:
+                raise ValueError(f"Unexpected daily schema from Tushare: missing {missing}")
+            return df[list(DAILY_CLOSE_COLUMNS)].copy()
 
         df = self._cached(key, fetch)
         return df.copy()
@@ -301,8 +330,8 @@ class RealTimeProvider(MarketDataProvider, RateProvider):
         self,
         spot_last_fetcher: Callable[[str], float],
         fut_last_fetcher: Callable[[str], float],
-        rate_fetcher: Optional[Callable[[date, int], float]] = None,
-        active_contracts_fetcher: Optional[Callable[[str, date], Sequence[str]]] = None,
+        rate_fetcher: Callable[[date, int], float] | None = None,
+        active_contracts_fetcher: Callable[[str, date], Sequence[str]] | None = None,
         fallback_rate: float = 0.015,
     ) -> None:
         self._spot_last_fetcher = spot_last_fetcher
@@ -357,8 +386,8 @@ class RealTimeConstituentWeightedDvProvider(DividendYieldProvider):
         self.weight_cache_ttl_seconds = weight_cache_ttl_seconds
         self.dv_cache_ttl_seconds = dv_cache_ttl_seconds
         self._lock = threading.Lock()
-        self._weight_cache: Dict[str, Tuple[float, pd.DataFrame]] = {}
-        self._dv_cache: Dict[str, Tuple[float, pd.DataFrame]] = {}
+        self._weight_cache: dict[str, tuple[float, pd.DataFrame]] = {}
+        self._dv_cache: dict[str, tuple[float, pd.DataFrame]] = {}
 
     @staticmethod
     def _normalize_weights(weight_df: pd.DataFrame) -> pd.DataFrame:
@@ -431,3 +460,65 @@ class RealTimeConstituentWeightedDvProvider(DividendYieldProvider):
         merged["dv_clean"] = merged["dv_ttm"].fillna(0).clip(upper=self.dv_ttm_cap_pct) / 100.0
         q = float((merged["dv_clean"] * merged["w_norm"]).sum())
         return q if q > 0 else float(self.fallback_q)
+
+
+class TushareIndexWeightProvider(IndexWeightProvider):
+    """As-of index weights from ``index_weight`` (monthly snapshots, percent)."""
+
+    def __init__(self, provider: TushareProvider, lookback_days: int = _WEIGHT_LOOKBACK_DAYS) -> None:
+        self.provider = provider
+        self.lookback_days = int(lookback_days)
+
+    def get_index_weights(self, index_code: str, asof: date) -> pd.DataFrame:
+        start = asof - timedelta(days=self.lookback_days)
+        df = self.provider.index_weights(index_code=index_code, start_date=_ymd(start), end_date=_ymd(asof))
+        if "con_code" in df.columns:
+            if "ts_code" not in df.columns:
+                df = df.rename(columns={"con_code": "ts_code"})
+            elif not df["con_code"].astype(str).eq(df["ts_code"].astype(str)).all():
+                raise ValueError("index_weight: con_code and ts_code both present and differ")
+        return df
+
+
+class TushareConstituentCloseProvider(ConstituentCloseProvider):
+    """
+    不复权 closes for the last session <= asof, one ``daily(trade_date=)`` call per session.
+
+    With a trade calendar covering asof: the previous open session, or an empty
+    frame when it is more than ``max_lookback_days`` before asof. Without one:
+    walk back day by day for at most ``max_lookback_days`` and keep the first
+    non-empty session. Never a per-stock call.
+    """
+
+    def __init__(
+        self,
+        provider: TushareProvider,
+        trade_calendar: TradeCalendar | Callable[[date], TradeCalendar | None] | None = None,
+        max_lookback_days: int = _CLOSE_MAX_LOOKBACK_DAYS,
+    ) -> None:
+        self.provider = provider
+        self._trade_calendar = trade_calendar
+        self.max_lookback_days = int(max_lookback_days)
+
+    @staticmethod
+    def _empty() -> pd.DataFrame:
+        return pd.DataFrame({c: pd.Series(dtype=object) for c in DAILY_CLOSE_COLUMNS})
+
+    def _calendar(self, asof: date) -> TradeCalendar | None:
+        cal = self._trade_calendar
+        if callable(cal):
+            return cal(asof)
+        return cal
+
+    def get_constituent_closes(self, asof: date) -> pd.DataFrame:
+        cal = self._calendar(asof)
+        if cal is not None and cal.covers(asof):
+            session = cal.previous_open(asof)
+            if (asof - session).days > self.max_lookback_days:
+                return self._empty()
+            return self.provider.daily_closes(_ymd(session))
+        for back in range(self.max_lookback_days + 1):
+            df = self.provider.daily_closes(_ymd(asof - timedelta(days=back)))
+            if not df.empty:
+                return df
+        return self._empty()
