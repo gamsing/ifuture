@@ -153,6 +153,13 @@ def to_ts_code(code: object) -> str | None:
     return None
 
 
+def _map_ts_code(code: object) -> str:
+    mapped = to_ts_code(code)
+    if mapped is None:
+        raise ValueError(f"ts_codes: cannot map {code!r} to ######.SH/SZ/BJ")
+    return mapped
+
+
 def _filter_end_date(df: pd.DataFrame, end_date_from: date | None, end_date_to: date | None) -> pd.DataFrame:
     if df.empty or (end_date_from is None and end_date_to is None):
         return df
@@ -392,15 +399,13 @@ class AkshareDividendEventProvider(DividendEventProvider):
             frames = [normalize_akshare_fhps(self._fetch_fhps(p), end_date=p) for p in periods]
             df = pd.concat(frames, ignore_index=True) if frames else _empty_events()
             if ts_codes:
-                wanted = {str(c).strip().upper() for c in ts_codes}
+                wanted = {_map_ts_code(c) for c in ts_codes}
                 df = df[df["ts_code"].isin(wanted)].reset_index(drop=True)
             return df
         assert ts_codes is not None
         frames = []
         for code in ts_codes:
-            mapped = to_ts_code(code)
-            if mapped is None:
-                raise ValueError(f"ts_codes: cannot map {code!r} to ######.SH/SZ/BJ")
+            mapped = _map_ts_code(code)
             frames.append(normalize_akshare_fhps_detail(self._fetch_detail(mapped[:6]), ts_code=mapped))
         df = pd.concat(frames, ignore_index=True) if frames else _empty_events()
         return df.reset_index(drop=True)

@@ -167,7 +167,7 @@ def test_upsert_count_idempotent_and_conflict_update(store: LocalMarketStore) ->
 
 def test_upsert_source_is_part_of_key_and_old_years_survive(store: LocalMarketStore) -> None:
     store.upsert_dividend_events(frame([ev(), ev(end_date="20241231", ann_date="20250420")]), source="tushare")
-    store.upsert_dividend_events(frame([ev(cash_div=0.9)]), source="akshare")
+    store.upsert_dividend_events(frame([ev(cash_div=0.9, source="akshare")]), source="akshare")
     rows = table_rows(store)
     assert len(rows) == 3
     by = {(r["source"], r["end_date"]): r for r in rows}
@@ -207,6 +207,20 @@ def test_upsert_validation_writes_nothing(store: LocalMarketStore, bad: dict[str
     assert table_rows(store) == []
 
 
+def test_upsert_rejects_mismatched_source_column(store: LocalMarketStore) -> None:
+    store.upsert_dividend_events(frame([ev()]), source="tushare")
+    with pytest.raises(ValueError, match="source"):
+        store.upsert_dividend_events(frame([ev(ex_ann_date=None)]), source="akshare")
+    assert table_rows(store)[0]["ex_ann_date"] == "20260510"
+    # A null or matching tag is fine.
+    assert (
+        store.upsert_dividend_events(
+            frame([ev(source=None), ev(end_date="20241231", ann_date="20250420")]), source="tushare"
+        )
+        == 2
+    )
+
+
 def test_upsert_missing_required_column_raises(store: LocalMarketStore) -> None:
     df = frame([ev()]).drop(columns=["div_proc"])
     with pytest.raises(ValueError, match="div_proc"):
@@ -244,7 +258,7 @@ def test_query_filters_order_and_columns(store: LocalMarketStore) -> None:
         ev(ts_code="600000.SH", end_date="20250630", ann_date="20250801"),
     ]
     store.upsert_dividend_events(frame(rows), source="tushare")
-    store.upsert_dividend_events(frame([ev(ts_code="000001.SZ")]), source="akshare")
+    store.upsert_dividend_events(frame([ev(ts_code="000001.SZ", source="akshare")]), source="akshare")
 
     df = store.query_dividend_events(source="tushare")
     assert list(df.columns) == list(EVENT_COLUMNS)
@@ -715,6 +729,19 @@ def test_akshare_provider_both_set_filters(fake_ak: Any) -> None:
     )
     assert calls["fhps"] == ["20251231"] and calls["detail"] == []
     assert out["ts_code"].tolist() == ["000001.SZ"]
+
+
+def test_akshare_provider_both_set_maps_bare_codes_and_rejects_unmappable(fake_ak: Any) -> None:
+    out = AkshareDividendEventProvider().get_dividend_events(
+        ts_codes=["000001"], end_date_from=date(2025, 12, 31), end_date_to=date(2025, 12, 31)
+    )
+    assert out["ts_code"].tolist() == ["000001.SZ"]
+    with pytest.raises(ValueError, match="ts_codes"):
+        AkshareDividendEventProvider().get_dividend_events(
+            ts_codes=["ABC"], end_date_from=date(2025, 12, 31), end_date_to=date(2025, 12, 31)
+        )
+    with pytest.raises(ValueError, match="ts_codes"):
+        AkshareDividendEventProvider().get_dividend_events(ts_codes=["ABC"])
 
 
 def test_akshare_provider_requires_arguments(fake_ak: Any) -> None:

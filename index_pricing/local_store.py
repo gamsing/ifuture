@@ -4,11 +4,11 @@ import math
 import re
 import sqlite3
 import threading
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
-from collections.abc import Sequence
-from typing import Any, Dict, Optional
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -16,7 +16,6 @@ from scipy.interpolate import interp1d
 
 from .interfaces import DividendYieldProvider, RateProvider
 from .models import IndexSpec
-
 
 SHIBOR_NODE_COLS = ["on", "1w", "2w", "1m", "3m", "6m", "9m", "1y"]
 SHIBOR_NODES = np.array([1, 7, 14, 30, 90, 180, 270, 360], dtype=float)
@@ -187,7 +186,7 @@ class LocalMarketStore:
         trade_date: str,
         product: str,
         q: float,
-        shibor_nodes: Dict[str, float],
+        shibor_nodes: dict[str, float],
         source: str = "daily_refresh",
     ) -> None:
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -237,7 +236,7 @@ class LocalMarketStore:
             ).fetchone()
         return row is not None
 
-    def get_latest_daily_factor(self, asof: date, product: str) -> Optional[sqlite3.Row]:
+    def get_latest_daily_factor(self, asof: date, product: str) -> sqlite3.Row | None:
         asof_s = _ymd(asof)
         with self._connect() as conn:
             row = conn.execute(
@@ -252,7 +251,7 @@ class LocalMarketStore:
             ).fetchone()
         return row
 
-    def get_latest_shibor_row(self, asof: date) -> Optional[sqlite3.Row]:
+    def get_latest_shibor_row(self, asof: date) -> sqlite3.Row | None:
         asof_s = _ymd(asof)
         with self._connect() as conn:
             row = conn.execute(
@@ -314,6 +313,10 @@ class LocalMarketStore:
         for column in DIVIDEND_EVENT_REQUIRED:
             if column not in events.columns:
                 raise ValueError(f"events.{column}: required column missing")
+        if "source" in events.columns:
+            tags = sorted({str(v) for v in events["source"].tolist() if not is_null(v) and str(v) != source})
+            if tags:
+                raise ValueError(f"events.source: frame is tagged {tags} but upsert source is {source!r}")
         payload: list[tuple[Any, ...]] = []
         for row in events.to_dict("records"):
             code_raw = row["ts_code"]
