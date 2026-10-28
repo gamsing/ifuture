@@ -146,6 +146,8 @@ def _snapshot(df: pd.DataFrame, frame: str, required: tuple[str, ...], asof: dat
         if kept_dates:
             latest = max(kept_dates)
             out = out[[d == latest for d in kept_dates]].reset_index(drop=True)
+    if out["ts_code"].map(_is_null).any():
+        raise ValueError(f"{frame}.ts_code: null value not allowed")
     codes = out["ts_code"].astype(str).str.strip()
     if codes.duplicated().any():
         dup = sorted(set(codes[codes.duplicated()].tolist()))
@@ -191,6 +193,8 @@ def _prepare_events(events: pd.DataFrame, asof: date) -> tuple[pd.DataFrame, int
     if ev.empty:
         return ev, n_lookahead
 
+    if ev["ts_code"].map(_is_null).any():
+        raise ValueError("events.ts_code: null value not allowed")
     ev["ts_code"] = ev["ts_code"].astype(str).str.strip()
 
     cash = pd.to_numeric(ev["cash_div"], errors="coerce").astype(float)
@@ -301,7 +305,8 @@ def contract_dividend_yield(
                 bucket, reason = "predicted", "ok"
         else:  # confirmed
             if ex_ann is None or ex_ann > asof_d:
-                bucket, reason, ex_out = "unscheduled", "ex_date_not_announced", None
+                # Neither the 除息日 nor a future 实施公告日 may leave the function.
+                bucket, reason, ex_out, ex_ann = "unscheduled", "ex_date_not_announced", None, None
             elif ex is None:
                 raise ValueError(f"events.ex_date: null for confirmed row with published ex_ann_date (ts_code={code})")
             elif not (asof_d < ex <= expiry_d):

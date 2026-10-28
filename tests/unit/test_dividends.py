@@ -203,6 +203,7 @@ def test_unscheduled_hides_eventual_ex_date() -> None:
         row = res.schedule.iloc[0]
         assert row["bucket"] == "unscheduled" and row["reason"] == "ex_date_not_announced"
         assert row["ex_date"] is None
+        assert row["ex_ann_date"] is None  # a future 实施公告日 must not leak either
         assert res.unscheduled_points == 8.0 and res.n_unscheduled == 1
         assert res.confirmed_points == 0.0 and res.q_eff == 0.0 and res.quality == "ok"
 
@@ -412,3 +413,12 @@ def test_schedule_columns_buckets_and_counts() -> None:
     assert s["reason"].tolist() == ["ok", "ex_date_not_announced", "ok", "out_of_window", "missing_weight"]
     assert res.n_confirmed == 2 and res.n_unscheduled == 1 and res.n_predicted == 1
     assert res.quality == "incomplete"
+
+
+def test_null_ts_code_raises_everywhere() -> None:
+    with pytest.raises(ValueError, match="events.ts_code"):
+        run(ev=events([{**EV_A, "ts_code": None}]))
+    with pytest.raises(ValueError, match="weights.ts_code"):
+        run(w=weights([{"ts_code": None, "weight": 0.05}]))
+    with pytest.raises(ValueError, match="prices.ts_code"):
+        run(p=prices([{"ts_code": float("nan"), "close": 10.0}]))
