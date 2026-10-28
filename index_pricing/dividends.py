@@ -526,7 +526,11 @@ def unpriced_confirmed_codes(result: ContractDividendYield, limit: int = 10) -> 
     if sched.empty:
         return []
     mask = (sched["bucket"] == "confirmed") & (sched["reason"].isin(["missing_weight", "missing_price"]))
-    return [str(c) for c in sched.loc[mask, "ts_code"].tolist()[:limit]]
+    distinct: list[str] = []
+    for code in sched.loc[mask, "ts_code"].tolist():
+        if str(code) not in distinct:
+            distinct.append(str(code))
+    return distinct[:limit]
 
 
 def annualized_basis(spot: float, futures: float, days_to_expiry: int) -> float | None:

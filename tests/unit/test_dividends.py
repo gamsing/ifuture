@@ -570,3 +570,24 @@ def test_annualized_basis_helpers() -> None:
     assert annualized_basis(4000.0, 3980.0, 0) is None and annualized_basis(0.0, 10.0, 10) is None
     assert dividend_adjusted_annualized_basis(4000.0, 3980.0, 0, 20.0) is None
     assert dividend_q_gap(0.01, 0.025) == pytest.approx(0.015) and dividend_q_gap(0.03, 0.025) < 0
+
+
+def test_unpriced_codes_are_distinct_names() -> None:
+    from index_pricing.dividends import unpriced_confirmed_codes
+
+    rows = [{**R_EV.iloc[0].to_dict(), "ts_code": "600000.SH", "end_date": f"2025{m:02d}30"} for m in (3, 6, 9)] + [
+        {**R_EV.iloc[0].to_dict(), "ts_code": "600001.SH"}
+    ]
+    res = contract_dividend_yield(
+        asof=R_ASOF,
+        expiry=R_EXPIRY,
+        spot=4000.0,
+        rate=0.0,
+        weights=pd.DataFrame(columns=["ts_code", "weight"]).assign(ts_code=["600002.SH"], weight=[100.0]),
+        prices=R_P,
+        events=pd.DataFrame(rows),
+        weight_unit="percent",
+    )
+    assert res.quality == "incomplete"
+    assert unpriced_confirmed_codes(res, limit=1) == ["600000.SH"]
+    assert unpriced_confirmed_codes(res) == ["600000.SH", "600001.SH"]

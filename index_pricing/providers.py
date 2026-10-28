@@ -244,8 +244,18 @@ class TushareProvider:
                 raise ValueError(f"Unexpected daily schema from Tushare: missing {missing}")
             return df[list(DAILY_CLOSE_COLUMNS)].copy()
 
-        df = self._cached(key, fetch)
-        return df.copy()
+        # A zero-row frame (session not published yet) is never written to the
+        # disk cache, so a later run the same day can still see the file.
+        if self.cache is None:
+            return fetch().copy()
+        try:
+            cached = self.cache.get(key)
+        except KeyError:
+            df = fetch()
+            if not df.empty:
+                self.cache.set(key, df)
+            return df.copy()
+        return cached.copy()
 
     @with_retry()
     def stock_basic(self) -> pd.DataFrame:

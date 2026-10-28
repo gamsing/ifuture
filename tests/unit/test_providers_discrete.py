@@ -169,3 +169,12 @@ def test_daily_closes_none_and_schema_not_cached(ts_provider: Any) -> None:
         ts_provider.daily_closes("20260506")
     assert ts_provider.pro.daily.call_count == 2
     assert list(ts_provider.cache_dir.glob("*.pkl")) == []
+
+
+def test_daily_closes_empty_frame_is_not_disk_cached(ts_provider: Any) -> None:
+    ts_provider.pro.daily.return_value = pd.DataFrame(columns=["ts_code", "trade_date", "close"])
+    a = ts_provider.daily_closes("20260506")
+    b = ts_provider.daily_closes("20260506")
+    assert a.empty and b.empty
+    assert ts_provider.pro.daily.call_count == 2
+    assert list(ts_provider.cache_dir.glob("*.pkl")) == []
