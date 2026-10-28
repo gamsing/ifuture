@@ -20,6 +20,18 @@ from .models import IndexSpec
 from .retry import with_retry
 
 
+DIVIDEND_RAW_COLUMNS: tuple[str, ...] = (
+    "ts_code",
+    "end_date",
+    "ann_date",
+    "div_proc",
+    "cash_div",
+    "ex_date",
+    "imp_ann_date",
+)
+DIVIDEND_ROW_CAP = 2000
+
+
 def _ymd(d: date | str) -> str:
     if isinstance(d, str):
         return d
@@ -157,6 +169,53 @@ class TushareProvider:
     def daily_basic_dv_ttm(self, trade_date: str) -> pd.DataFrame:
         key = f"daily_basic:{trade_date}:dv_ttm"
         df = self._cached(key, lambda: self.pro.daily_basic(trade_date=trade_date, fields="ts_code,dv_ttm"))
+        return df.copy()
+
+    @with_retry()
+    def _dividend_raw(self, **kwargs: str) -> pd.DataFrame:
+        # Only the vendor call is retried; schema and row-cap failures are not transient.
+        return self.pro.dividend(**kwargs)
+
+    def dividend(
+        self,
+        *,
+        ts_code: str | None = None,
+        ann_date: str | None = None,
+        record_date: str | None = None,
+        ex_date: str | None = None,
+        imp_ann_date: str | None = None,
+        end_date: str | None = None,
+    ) -> pd.DataFrame:
+        """
+        Raw ``pro.dividend`` rows. At least one of ts_code / ann_date / record_date /
+        ex_date / imp_ann_date is required by the vendor; the cap is 2000 rows per call.
+        """
+        selectors = {
+            "ts_code": ts_code,
+            "ann_date": ann_date,
+            "record_date": record_date,
+            "ex_date": ex_date,
+            "imp_ann_date": imp_ann_date,
+        }
+        if all(v is None for v in selectors.values()):
+            raise ValueError("dividend: one of ts_code, ann_date, record_date, ex_date, imp_ann_date is required")
+        kwargs = {k: v for k, v in {**selectors, "end_date": end_date}.items() if v is not None}
+        key = f"dividend:{ts_code}:{ann_date}:{record_date}:{ex_date}:{imp_ann_date}:{end_date}"
+
+        def fetch() -> pd.DataFrame:
+            df = self._dividend_raw(**kwargs)
+            if df is None:
+                raise ValueError("Unexpected dividend payload from Tushare (None)")
+            missing = [c for c in DIVIDEND_RAW_COLUMNS if c not in df.columns]
+            if missing:
+                raise ValueError(f"Unexpected dividend schema from Tushare: missing {missing}")
+            if len(df) >= DIVIDEND_ROW_CAP:
+                raise RuntimeError(
+                    f"dividend: {len(df)} rows for {kwargs} hits the {DIVIDEND_ROW_CAP}-row cap; narrow the selector"
+                )
+            return df
+
+        df = self._cached(key, fetch)
         return df.copy()
 
     @with_retry()
