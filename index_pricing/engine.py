@@ -3,7 +3,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -12,7 +12,7 @@ from pathlib import Path
 import pandas as pd
 
 from .analytics import CostOfCarryPricer, ExpiryCalendar, TimeToMaturity
-from .calendars import TradeCalendar
+from .calendars import TradeCalendar, third_friday
 from .dividends import (
     WEIGHT_SUM_BOUNDS,
     DiscreteDividendDecision,
@@ -102,12 +102,15 @@ def _add_months(d: date, months: int) -> date:
     return date(year, month, 1)
 
 
-def discover_default_live_contract_months(asof: date) -> list[str]:
+def discover_default_live_contract_months(asof: date, expiry_of: Callable[[str], date] | None = None) -> list[str]:
     """
     CFFEX-like default:
-    - spot month
+    - spot month (the current calendar month until its contract expires, then the next month)
     - next month
     - next two quarter months (strictly after next month)
+
+    ``expiry_of(YYMM)`` gives a contract's last trading day; the default is the
+    unadjusted 3rd Friday. Pass a holiday-adjusted resolver where one is available.
     """
     contracts: list[str] = []
     seen = set()
@@ -119,6 +122,9 @@ def discover_default_live_contract_months(asof: date) -> list[str]:
             contracts.append(ym)
 
     spot = date(asof.year, asof.month, 1)
+    expiry = expiry_of(_yymm(spot)) if expiry_of is not None else third_friday(spot.year, spot.month)
+    if asof > expiry:
+        spot = _add_months(spot, 1)
     nxt = _add_months(spot, 1)
     push(spot)
     push(nxt)
@@ -251,7 +257,7 @@ class PricingEngine:
             active = list(maybe_method(product, asof))
             if active:
                 return sorted({str(x).strip() for x in active})
-        return discover_default_live_contract_months(asof)
+        return discover_default_live_contract_months(asof, lambda ym: self.resolve_expiry(ym, asof))
 
     def _get_trade_calendar(self, asof: date) -> TradeCalendar | None:
         if self._trade_calendar is not None:

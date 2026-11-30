@@ -5,7 +5,13 @@ from datetime import date, timedelta
 import pandas as pd
 
 from index_pricing.calendars import TradeCalendar
-from index_pricing.engine import INDEX_REGISTRY, BatchRunner, EngineConfig, PricingEngine
+from index_pricing.engine import (
+    INDEX_REGISTRY,
+    BatchRunner,
+    EngineConfig,
+    PricingEngine,
+    discover_default_live_contract_months,
+)
 from index_pricing.models import IndexSpec
 
 
@@ -80,3 +86,32 @@ def test_calendar_not_covering_contract_falls_back() -> None:
 def test_batch_runner_days_to_expiry_is_rounded() -> None:
     df = BatchRunner(_engine(None)).run({"IF": ["2609"]}, date(2026, 8, 19))
     assert int(df.loc[0, "Days_To_Expiry"]) == 30
+
+
+# ── default contract months ─────────────────────────────────────────────────
+
+
+def test_default_months_keep_spot_month_through_expiry_day() -> None:
+    # 2026-11-20 is the 3rd Friday of November: the 2611 contract still trades that day.
+    assert discover_default_live_contract_months(date(2026, 11, 2)) == ["2611", "2612", "2703", "2706"]
+    assert discover_default_live_contract_months(date(2026, 11, 20)) == ["2611", "2612", "2703", "2706"]
+
+
+def test_default_months_drop_expired_spot_month() -> None:
+    assert discover_default_live_contract_months(date(2026, 11, 23)) == ["2612", "2701", "2703", "2706"]
+    assert discover_default_live_contract_months(date(2026, 11, 30)) == ["2612", "2701", "2703", "2706"]
+    # December roll into the next year
+    assert discover_default_live_contract_months(date(2026, 12, 21)) == ["2701", "2702", "2703", "2706"]
+
+
+def test_default_months_follow_holiday_adjusted_expiry() -> None:
+    # Feb 2026: 3rd Friday is the 20th, postponed to the 24th over Spring Festival.
+    assert discover_default_live_contract_months(date(2026, 2, 23))[0] == "2603"
+    postponed = discover_default_live_contract_months(date(2026, 2, 23), lambda ym: date(2026, 2, 24))
+    assert postponed[0] == "2602"
+
+
+def test_engine_discovers_months_with_its_holiday_calendar() -> None:
+    holidays = {date(2026, 2, 15) + timedelta(days=i) for i in range(9)}
+    cal = _calendar(date(2026, 1, 1), date(2026, 3, 31), holidays)
+    assert _engine(cal).discover_contract_months("IC", date(2026, 2, 23))[0] == "2602"
