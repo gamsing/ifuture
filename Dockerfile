@@ -8,7 +8,7 @@ WORKDIR /app
 
 COPY pyproject.toml README.md ./
 COPY index_pricing ./index_pricing
-COPY monitor_ui.py realtime_adapter.py price_indices.py hk_highcap_report.py ./
+COPY monitor_ui.py realtime_adapter.py ./
 
 RUN pip install --upgrade pip && pip install .
 

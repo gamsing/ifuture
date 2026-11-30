@@ -1,0 +1,12 @@
+series,cagr,vol,max_dd,total
+futures,0.114581,0.269379,-0.475143,2.494729
+etf,0.002264,0.271335,-0.632735,0.026426
+index,-0.015070,0.257561,-0.651957,-0.160665
+excess,0.112064,0.086562,-0.091029,2.404754
+rolls,138.000000,,,
+minute_fills,0.000000,,,
+daily_fallback_fills,307.000000,,,
+margin_calls,2.000000,,,
+forced_cuts,0.000000,,,
+avg_leverage,0.996133,,,
+avg_cash_leg_share,0.592179,,,

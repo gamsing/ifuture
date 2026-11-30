@@ -31,3 +31,9 @@ dist/
 .ruff_cache/
 .coverage
 htmlcov/
+node_modules/
+apps/video/dist/
+*.mp4
+*.gif
+*.webm
+*.mov
