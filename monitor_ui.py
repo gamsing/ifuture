@@ -160,7 +160,7 @@ def _build_monitor(
     fallback_q: float,
     products: list[str],
     adapter_module_name: str,
-    ts_provider: TushareProvider,
+    ts_provider: TushareProvider | None,
     store: LocalMarketStore,
 ) -> tuple[LiveMonitor, bool, str]:
     cfg = EngineConfig(threshold=threshold, fallback_q=fallback_q, cache_dir=Path(".index_pricing_cache"))
@@ -311,7 +311,9 @@ def main() -> None:
         st.sidebar.info("Install streamlit-autorefresh for auto-refresh. Use manual refresh otherwise.")
         st.sidebar.button("Refresh now")
 
-    ts_provider = _get_tushare_provider(".index_pricing_cache", rt_token_input)
+    # Only build the Tushare client when a token exists: without one, tushare.pro_api()
+    # raises unless ~/tk.csv happens to exist, which would break demo mode on a fresh machine.
+    ts_provider = _get_tushare_provider(".index_pricing_cache", rt_token_input) if has_token else None
     store = _get_local_store(db_path)
 
     # Refresh q + SHIBOR at most once every 10 minutes per app session.
