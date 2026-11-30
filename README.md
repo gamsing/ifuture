@@ -10,7 +10,7 @@
 
 ![ifuture 仪表盘（演示模式，合成行情）](docs/screenshots/dashboard-demo.png)
 
-<sub>上图为演示模式截图：未配置 Tushare token 时自动使用合成行情，界面与真实模式一致。</sub>
+<sub>上图为演示模式截图：未配置 Tushare token 时自动使用合成行情，填入 token 后同一界面换成真实行情。</sub>
 
 ## 30 秒快速开始
 
@@ -85,7 +85,7 @@ cffex-cli --contracts 2612,2703 --products IC,IM
 - **指数下跌的风险一点没少**：期货滚动的最大回撤仍接近 −48%，只是比 ETF 好一些。
 - **精确版的局限**：多数移仓仍按日收盘价成交，没有用分钟价；保证金率和开仓手数限制是近似的历史时间表。
 
-运行方式（需要 Tushare token；精确版的分钟成交还需要分钟数据权限）：
+运行方式（需要 Tushare token；精确版的分钟成交还需要分钟数据权限）。上面的结果是用导出到本地的 Tushare 数据跑的（`--raw-dir`），直连 Tushare 的路径还没有完整跑通过，第一次运行请留意报错：
 
 ```bash
 python -m scripts.backtest_basis_enhancement --end 20261028 --out docs/backtest

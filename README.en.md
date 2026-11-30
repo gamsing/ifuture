@@ -10,7 +10,7 @@
 
 ![ifuture dashboard (demo mode, synthetic quotes)](docs/screenshots/dashboard-demo.png)
 
-<sub>Demo-mode screenshot: without a Tushare token the dashboard runs on synthetic quotes with the same layout as live mode.</sub>
+<sub>Demo-mode screenshot: without a Tushare token the dashboard runs on synthetic quotes; add a token and the same page shows live data.</sub>
 
 ## 30-second quick start
 
@@ -85,7 +85,7 @@ Before reading these numbers:
 - **Index downside is fully kept**: the rolled futures still drew down about 48%, only somewhat less than the ETF.
 - **Limits of the precise version**: most rolls still fill at the daily close rather than a minute bar, and the margin and open-limit schedule is an approximation.
 
-To run them (needs a Tushare token; minute fills in the precise version also need minute-data access):
+To run them (needs a Tushare token; minute fills in the precise version also need minute-data access). The results above came from Tushare data exported to local files (`--raw-dir`); the direct-Tushare path has not yet been run end to end, so watch for errors on the first run:
 
 ```bash
 python -m scripts.backtest_basis_enhancement --end 20261028 --out docs/backtest
