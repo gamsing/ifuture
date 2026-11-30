@@ -338,7 +338,8 @@ def main() -> None:
         ts_provider=ts_provider,
         store=store,
     )
-    asof = "today" if realtime_enabled else "latest"
+    # 'latest' asks Tushare for the last trade date, which the demo engine cannot do.
+    asof = "today" if (realtime_enabled or not has_token) else "latest"
     st.caption(f"Data Source: {source_name} | AsOf Mode: {asof}")
     adapter_for_health = _load_realtime_adapter(adapter_module)
     if adapter_for_health is not None and callable(getattr(adapter_for_health, "get_realtime_health", None)):
